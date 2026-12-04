@@ -445,6 +445,27 @@ static std::string MacHex(const std::string &iface)
     return out;
 }
 
+// 只在指定网卡自己上报的服务里按 SSID 找路径。
+// ConnMan 的服务是按网卡建的（wifi_<mac>_<ssid>_managed_psk），两张无线卡
+// 都能看到同名热点时会有两条服务。原来只按 SSID 找，命中的是先出现的那条，
+// 结果就是「不管用户选哪张卡，实际都用 rtl8822cs（wlan1）连」。
+std::string FindServiceBySsidOn(const std::string &ssid, const std::string &iface)
+{
+    const std::string mac = MacHex(iface);
+    if (mac.empty())
+        return {};
+    const std::string dev_prefix = "wifi_" + mac + "_";
+    for (const auto &p : ListWifiServices())
+    {
+        if (p.rfind(dev_prefix, 0) != 0)
+            continue;
+        ServiceProps sp = QueryService(p);
+        if (sp.name == ssid)
+            return p;
+    }
+    return {};
+}
+
 // 连接流程日志：stdout 进 journal，排障时和 ConnMan/wpa_supplicant 日志对时间线。
 static void WLog(const std::string &s)
 {
@@ -1058,8 +1079,16 @@ void WifiController::StartScan(const std::string &iface)
         if (ready)
             RunVoid("connmanctl scan wifi");
 
+        // ConnMan 的服务是按网卡建的（wifi_<mac>_<ssid>_managed_psk），
+        // 之前这里是全局列表，两张无线卡的热点混在一起：选了 wlan0 也能看到
+        // 只有 wlan1 才扫得到的 5G 热点。这里按所选网卡的 MAC 过滤。
+        const std::string scan_mac = MacHex(iface);
+        const std::string scan_prefix = scan_mac.empty() ? std::string() : ("wifi_" + scan_mac + "_");
+
         for (const auto &path : ListWifiServices())
         {
+            if (!scan_prefix.empty() && path.rfind(scan_prefix, 0) != 0)
+                continue;
             ServiceProps sp = QueryService(path);
             if (!sp.found || sp.name.empty())
                 continue;
@@ -1135,8 +1164,11 @@ bool WifiController::ConnectSync(const std::string &ssid, const std::string &psk
         return fail("当前是 WFB 模式，不连接热点（避免抢占网卡）");
 
     // 目标网卡
+    // 调用方明确指定了网卡（向导第一步选的那张）时，后续找服务必须限定在这张卡上，
+    // 否则会命中另一张卡的同名服务，用户看到的“选了也没用”就是这么来的。
+    const bool iface_pinned = !iface.empty() && IsWifiIface(iface);
     std::string target = iface;
-    if (target.empty() || !IsWifiIface(target))
+    if (!iface_pinned)
     {
         // 优先 88x2cs/88x2cu（双频），否则第一张非 WFB 卡
         for (const auto &n : AllWifiIfaces())
@@ -1193,21 +1225,25 @@ bool WifiController::ConnectSync(const std::string &ssid, const std::string &psk
     std::string wifi_why;
     if (!EnsureConnmanWifi(&wifi_why))
         return fail("Wi-Fi 网卡没有被 ConnMan 接管（" + wifi_why + "），请重启设备后再试");
-    std::string svc = FindServiceBySsid(ssid);
+    auto find_svc = [&](void) -> std::string
+    {
+        return iface_pinned ? FindServiceBySsidOn(ssid, target) : FindServiceBySsid(ssid);
+    };
+    std::string svc = find_svc();
     if (svc.empty())
     {
-        WLog("service for " + ssid + " not listed, scanning wifi");
+        WLog("service for " + ssid + " not listed on " + target + ", scanning wifi");
         RunVoid("connmanctl scan wifi");
         for (int i = 0; i < 15 && svc.empty(); ++i)
         {
-            svc = FindServiceBySsid(ssid);
+            svc = find_svc();
             if (svc.empty())
                 sleep(1);
         }
         if (svc.empty())
-            return fail("未扫描到该热点（AP 不在线？该网卡频段不覆盖？）");
+            return fail("未扫描到该热点（AP 不在线？" + target + " 频段不覆盖？）");
     }
-    WLog("service " + svc);
+    WLog("service " + svc + " on " + target);
 
     // ---- 2. 已经连上就不折腾，避免打断现有链路 ----
     if (IsServiceUp(QueryServiceLive(svc)))

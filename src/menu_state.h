@@ -167,7 +167,7 @@ private:
     int sound_volume_index_ = 9;
     int buffer_level_index_ = 0;
     int hdmi_attr_index_ = 0;
-    int bad_frame_index_ = 1;
+    int bad_frame_index_ = 0; // 坏包策略默认丢包（0=丢包，1=忽略）
     bool adaptive_link_enabled_ = false;
     Language language_ = Language::CN;
     // shared_ptr<Application> application_;

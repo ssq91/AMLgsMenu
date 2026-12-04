@@ -1958,6 +1958,25 @@ void MenuRenderer::DrawMenu(const ImGuiViewport *viewport, bool &running_flag)
                 if (wifi_ifaces_.empty())
                 {
                     wifi_ifaces_ = WifiController::ListIfaces();
+                    // 默认选中项：优先「已经连上的」（ssid 非空），其次「双频卡」。
+                    // 只看是否已连上不够稳——刚开机时目标卡还在重连，会误退回 2.4G 单频卡，
+                    // 而 StartConnect 的自动挑卡规则本来就是优先双频卡，这里保持一致。
+                    wifi_iface_idx_ = 0;
+                    int best_score = -1;
+                    for (int i = 0; i < static_cast<int>(wifi_ifaces_.size()); ++i)
+                    {
+                        const WifiIface &it = wifi_ifaces_[i];
+                        int score = 0;
+                        if (it.bands.find("5G") != std::string::npos)
+                            score += 1;
+                        if (!it.ssid.empty())
+                            score += 2;
+                        if (score > best_score)
+                        {
+                            best_score = score;
+                            wifi_iface_idx_ = i;
+                        }
+                    }
                     if (wifi_iface_idx_ >= static_cast<int>(wifi_ifaces_.size()))
                         wifi_iface_idx_ = 0;
                 }
@@ -1982,6 +2001,34 @@ void MenuRenderer::DrawMenu(const ImGuiViewport *viewport, bool &running_flag)
                         if (ImGui::RadioButton(label.c_str(), wifi_iface_idx_ == i))
                             wifi_iface_idx_ = i;
                     }
+
+                    // 遥控器方向键必须自己处理：弹窗里 ImGui 的焦点光标默认不可见，
+                    // 按方向键既看不到焦点移动、也选不中，实测「选网卡」完全没反应。
+                    // 这里按列表语义直接改选中项，处理完把按键吞掉，避免与 ImGui 导航重复命中。
+                    const int iface_count = static_cast<int>(wifi_ifaces_.size());
+                    if (iface_count > 1)
+                    {
+                        auto take_arrow = [](ImGuiKey key) -> bool
+                        {
+                            if (!ImGui::IsKeyPressed(key, false))
+                                return false;
+                            ImGuiIO &io = ImGui::GetIO();
+                            ImGuiKeyData &kd = io.KeysData[key - ImGuiKey_NamedKey_BEGIN];
+                            kd.Down = false;
+                            kd.DownDuration = -1.0f;
+                            kd.DownDurationPrev = -1.0f;
+                            return true;
+                        };
+                        if (take_arrow(ImGuiKey_UpArrow))
+                            wifi_iface_idx_ = (wifi_iface_idx_ + iface_count - 1) % iface_count;
+                        else if (take_arrow(ImGuiKey_DownArrow))
+                            wifi_iface_idx_ = (wifi_iface_idx_ + 1) % iface_count;
+                    }
+
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("%s", is_cn
+                        ? "\u65b9\u5411\u952e\u5207\u6362\u7f51\u5361\uff0cOK \u952e\u8fdb\u5165\u4e0b\u4e00\u6b65"
+                        : "D-pad to switch interface, OK to continue");
                 }
                 ImGui::Spacing();
                 ImGui::Separator();
